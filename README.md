@@ -3,7 +3,7 @@ Star Wars style trench run using WebGL
 
 # View the published version
 
-https://ansolis.github.io/trench-run-webgl-demo/trench_run.html
+https://ansolis.github.io/trench-run-webgl-demo/
 
 # Claude prompt and response (web)
 
