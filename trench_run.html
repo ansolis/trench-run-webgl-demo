@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Trench Run</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:monospace}
+  canvas{position:fixed;inset:0;width:100vw;height:100vh;display:block;cursor:crosshair}
+  #hud{position:fixed;left:14px;bottom:12px;color:#8fd;opacity:.85;font-size:12px;
+       text-shadow:0 0 6px #0f8;transition:opacity 2s;pointer-events:none;white-space:pre}
+  #err{position:fixed;inset:0;color:#f88;padding:20px;display:none;background:#000}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"></div>
+<div id="err"></div>
+
+<script id="fs" type="x-shader/x-fragment">
+precision highp float;
+uniform vec2 uR;
+uniform float uT;
+uniform vec3 uRo;
+uniform vec3 uTa;
+uniform float uRoll;
+
+const float D = 50.;   // trench depth
+const float W = 16.;   // trench half-width
+
+float hash(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }
+float hash3(vec3 p){ p = fract(p*vec3(.1031,.1030,.0973)); p += dot(p,p.yzx+33.33); return fract((p.x+p.y)*p.z); }
+
+float cx(float z){ return 18.*sin(z*.004) + 8.*sin(z*.011); }
+
+// Surface of the station: big plates + small tower blocks, curved away at distance
+float surfH(vec2 p){
+  float hb = hash(floor(p/24.))*3.;
+  vec2 q = p/6.;
+  vec2 ci = floor(q), f = fract(q);
+  float h = hash(ci+7.3);
+  float bh = (h>.45) ? (h-.45)*14. : 0.;
+  vec2 e = min(f,1.-f);
+  float inset = min(e.x,e.y);
+  if(inset<.08) bh = 0.;
+  if(hash(ci+19.7)>.985 && inset>.2) bh += 10.;
+  vec2 d = p - uRo.xz;
+  return hb + bh - dot(d,d)*.0004;
+}
+
+// Trench floor: machinery blocks and pipes
+float yFloor(float xp, float z){
+  vec2 g = vec2(xp/4., z/8.);
+  vec2 c = floor(g), f = fract(g);
+  float h = hash(c+3.1);
+  float b = (h>.55) ? (h-.55)*14. : 0.;
+  vec2 e = min(f,1.-f);
+  if(min(e.x,e.y)<.06) b = 0.;
+  float pipe = 1.4*smoothstep(0.,.18,.5-abs(fract(xp/3.+.3)-.5));
+  return -D + b + pipe;
+}
+
+// Trench half-width as a function of height and along-trench position (wall greebles)
+float wallW(float y, float z, float xp){
+  float s = step(0.,xp);
+  vec2 g = vec2(y/5., z/9.);
+  vec2 c = floor(g), f = fract(g);
+  float h = hash(c+vec2(5.,11.)+s*17.);
+  float pr = (h>.45) ? (h-.45)*5. : 0.;
+  vec2 e = min(f,1.-f);
+  if(min(e.x,e.y)<.05) pr *= .4;
+  pr += .5*step(.5,fract(y*.6));
+  return W - pr;
+}
+
+// Positive = empty space
+float map(vec3 p){
+  float xp = p.x - cx(p.z);
+  float dF = p.y - yFloor(xp,p.z);
+  float dW = wallW(p.y,p.z,xp) - abs(xp);
+  float dT = min(dF,dW);
+  float dS = p.y - surfH(p.xz);
+  return max(dT,dS);
+}
+
+vec3 calcNormal(vec3 p, float t){
+  vec2 k = vec2(1.,-1.)*(.04+t*.0008);
+  return normalize(k.xyy*map(p+k.xyy) + k.yyx*map(p+k.yyx) + k.yxy*map(p+k.yxy) + k.xxx*map(p+k.xxx));
+}
+
+float shadow(vec3 ro, vec3 rd){
+  float res = 1., t = .3;
+  for(int i=0;i<22;i++){
+    float d = map(ro+rd*t);
+    if(d<.01) return 0.;
+    res = min(res, 7.*d/t);
+    t += clamp(d,.4,6.);
+    if(t>120.) break;
+  }
+  return clamp(res,0.,1.);
+}
+
+float ao(vec3 p, vec3 n){
+  float o = 0., s = 1.;
+  for(int i=1;i<=4;i++){
+    float h = float(i)*.9;
+    o += (h - map(p+n*h))*s;
+    s *= .6;
+  }
+  return clamp(1.-o*.12,0.,1.);
+}
+
+vec3 sky(vec3 rd){
+  vec3 c = vec3(.004,.005,.012);
+  // stars
+  vec3 sp = rd*230.;
+  float st = hash3(floor(sp));
+  c += vec3(1.,.95,.9)*smoothstep(.9965,1.,st)*(.4+.6*hash3(floor(sp)+9.));
+  // gas giant
+  vec3 pc = normalize(vec3(-.55,.32,.78));
+  float cd = dot(rd,pc);
+  float R = .22;
+  float ang = acos(clamp(cd,-1.,1.));
+  if(ang<R){
+    float r = ang/R;
+    vec3 nrm = normalize(mix(pc, normalize(rd-pc*cd), r)*1.0 + vec3(0.)); 
+    // fake sphere normal
+    vec3 side = normalize(cross(pc,vec3(0,1,0)));
+    vec3 up = cross(side,pc);
+    vec2 pl = vec2(dot(rd,side),dot(rd,up))/R;
+    float z = sqrt(max(0.,1.-dot(pl,pl)));
+    vec3 sn = side*pl.x + up*pl.y + pc*(-z)*-1.;
+    float band = sin(pl.y*9.+sin(pl.x*3.+pl.y*5.)*.7)*.5+.5;
+    vec3 base = mix(vec3(.55,.32,.2),vec3(.85,.65,.45),band);
+    float lit = clamp(dot(normalize(vec3(pl.x,pl.y,z)), normalize(vec3(.7,.4,.6))),0.,1.);
+    c = base*(.04+lit*.9);
+    c *= smoothstep(1.,.96,r);
+  }
+  c += vec3(.15,.12,.2)*pow(max(cd,0.),24.)*.3;
+  return c;
+}
+
+void main(){
+  vec2 uv = (gl_FragCoord.xy*2.-uR)/uR.y;
+  vec3 ro = uRo;
+  vec3 fw = normalize(uTa-ro);
+  vec3 rt = normalize(cross(vec3(0,1,0),fw));
+  vec3 up = cross(fw,rt);
+  float cr = cos(uRoll), sr = sin(uRoll);
+  vec3 rt2 = rt*cr + up*sr;
+  vec3 up2 = up*cr - rt*sr;
+  vec3 rd = normalize(uv.x*rt2 + uv.y*up2 + 1.5*fw);
+
+  float t = 0.;
+  float d = 1.;
+  bool hit = false;
+  for(int i=0;i<120;i++){
+    vec3 p = ro+rd*t;
+    d = map(p);
+    if(d<.004*t+.004){ hit = true; break; }
+    t += d*.62;
+    if(t>420.) break;
+  }
+
+  vec3 fogc = vec3(.035,.042,.06);
+  vec3 col;
+  if(hit){
+    vec3 p = ro+rd*t;
+    vec3 n = calcNormal(p,t);
+    float xp = p.x - cx(p.z);
+    float dF = p.y - yFloor(xp,p.z);
+    float dW = wallW(p.y,p.z,xp) - abs(xp);
+    float dS = p.y - surfH(p.xz);
+    float dT = min(dF,dW);
+    int mat = (dS>dT) ? 0 : ((dF<dW)?1:2); // 0 surface, 1 floor, 2 wall
+
+    float side = 1.-smoothstep(.3,.7,abs(n.y));
+    vec2 puv; vec2 cell;
+    if(mat==0){ puv = p.xz; cell = floor(p.xz/6.); }
+    else if(mat==1){ puv = vec2(xp,p.z); cell = floor(vec2(xp/4.,p.z/8.)); }
+    else { puv = vec2(p.z,p.y); cell = floor(vec2(p.y/5.,p.z/9.)); }
+    if(side>.5 && mat!=2) puv = vec2(p.x+p.z, p.y);
+
+    float cv = hash(cell+1.7);
+    vec3 alb = vec3(.30,.31,.34)*(.65+.7*cv);
+    if(cv>.9) alb *= vec3(.8,.85,1.1);
+
+    // panel lines & fine plating
+    vec2 pg = abs(fract(puv/vec2(1.5,1.5))-.5);
+    float line = smoothstep(.46,.5,max(pg.x,pg.y));
+    alb *= 1.-.5*line;
+    vec2 pg2 = abs(fract(puv/vec2(6.,6.))-.5);
+    alb *= 1.-.35*smoothstep(.485,.5,max(pg2.x,pg2.y));
+    // grime / noise
+    alb *= .85+.3*hash(floor(puv*3.));
+
+    // windows on vertical faces
+    vec3 emis = vec3(0.);
+    if(side>.4){
+      vec2 wg = (mat==2 ? vec2(p.z*.8,p.y*.7) : vec2(puv.x*.8,puv.y*.7));
+      vec2 wc = floor(wg), wf = fract(wg);
+      float box = step(.2,wf.x)*step(wf.x,.8)*step(.25,wf.y)*step(wf.y,.75);
+      float lit = step(.84,hash(wc+cell*3.1));
+      float flick = .8+.2*sin(uT*3.+hash(wc)*40.);
+      emis += vec3(1.,.78,.45)*box*lit*flick*1.3*side;
+    }
+    // light strips along trench floor
+    if(mat==1){
+      float strip = smoothstep(.07,.0,abs(abs(xp)-12.));
+      emis += vec3(.2,.7,1.)*strip*(.5+.5*step(.5,fract(p.z*.1)));
+    }
+
+    vec3 L = normalize(vec3(.4,.75,.5));
+    float sh = shadow(p+n*.08, L);
+    float dif = max(dot(n,L),0.)*sh;
+    float occ = ao(p,n);
+    vec3 amb = mix(vec3(.05,.06,.08),vec3(.13,.15,.21),n.y*.5+.5);
+    float fill = max(dot(n,normalize(vec3(-.6,.2,-.4))),0.);
+    float head = max(dot(n,-rd),0.)*exp(-t*.028)*.28;
+
+    col = alb*(vec3(1.,.96,.9)*dif*1.5 + amb*occ + vec3(.05,.07,.1)*fill*occ + vec3(.7,.85,1.)*head*occ) + emis;
+
+    // specular glint
+    vec3 h = normalize(L-rd);
+    col += vec3(.6)*pow(max(dot(n,h),0.),40.)*sh*.15;
+
+    float f = 1.-exp(-t*.0055);
+    col = mix(col,fogc,f);
+  } else {
+    col = sky(rd);
+    // haze at the horizon
+    col = mix(col,fogc,smoothstep(.15,-.15,rd.y)*.9);
+  }
+
+  // tone map, vignette, gamma
+  col = col/(1.+col*.55);
+  col *= 1.-.35*dot(uv*.5,uv*.5);
+  col = pow(col,vec3(.4545));
+  gl_FragColor = vec4(col,1.);
+}
+</script>
+
+<script>
+(function(){
+  const canvas = document.getElementById('c');
+  const hud = document.getElementById('hud');
+  const err = document.getElementById('err');
+  const gl = canvas.getContext('webgl',{antialias:false,alpha:false,powerPreference:'high-performance'});
+  function fail(m){ err.style.display='block'; err.textContent=m; }
+  if(!gl){ fail('WebGL is not available in this browser.'); return; }
+
+  const vsSrc = 'attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}';
+  function sh(type,src){
+    const s = gl.createShader(type); gl.shaderSource(s,src); gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)){ fail(gl.getShaderInfoLog(s)); throw 0; }
+    return s;
+  }
+  const prog = gl.createProgram();
+  gl.attachShader(prog,sh(gl.VERTEX_SHADER,vsSrc));
+  gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,document.getElementById('fs').textContent));
+  gl.linkProgram(prog);
+  if(!gl.getProgramParameter(prog,gl.LINK_STATUS)){ fail(gl.getProgramInfoLog(prog)); return; }
+  gl.useProgram(prog);
+
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog,'p');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+
+  const u = n => gl.getUniformLocation(prog,n);
+  const uR=u('uR'), uT=u('uT'), uRo=u('uRo'), uTa=u('uTa'), uRoll=u('uRoll');
+
+  // Must match the shader
+  const D = 50;
+  const cx = z => 18*Math.sin(z*.004) + 8*Math.sin(z*.011);
+  const smooth = (a,b,x)=>{ x=Math.min(1,Math.max(0,(x-a)/(b-a))); return x*x*(3-2*x); };
+  const mix = (a,b,t)=>a+(b-a)*t;
+
+  let scale = 0.7, speed = 1, paused = false;
+  let mx = 0, my = 0;
+  function resize(){
+    const dpr = Math.min(window.devicePixelRatio||1,2);
+    canvas.width  = Math.max(64,Math.floor(innerWidth*dpr*scale));
+    canvas.height = Math.max(64,Math.floor(innerHeight*dpr*scale));
+    gl.viewport(0,0,canvas.width,canvas.height);
+  }
+  addEventListener('resize',resize); resize();
+
+  addEventListener('mousemove',e=>{ mx = e.clientX/innerWidth*2-1; my = e.clientY/innerHeight*2-1; });
+  canvas.addEventListener('click',()=>{
+    if(!document.fullscreenElement) document.documentElement.requestFullscreen&&document.documentElement.requestFullscreen();
+  });
+  addEventListener('keydown',e=>{
+    if(e.key==='+'||e.key==='=') speed=Math.min(4,speed*1.2);
+    else if(e.key==='-') speed=Math.max(.2,speed/1.2);
+    else if(e.key===' ') { paused=!paused; e.preventDefault(); }
+    else if(e.key==='q'||e.key==='Q'){ scale = scale>.9?.4:(scale+.2); resize(); }
+  });
+
+  hud.textContent = 'click: fullscreen   +/-: speed   Q: render quality   space: pause   mouse: look around';
+  setTimeout(()=>hud.style.opacity=0,6000);
+
+  const BASE_SPEED = 75;
+  let t = 0, last = performance.now(), acc = 0, frames = 0;
+
+  function frame(now){
+    const dt = Math.min(.05,(now-last)/1000); last = now;
+    if(!paused) t += dt*speed;
+
+    // adaptive resolution
+    acc += dt; frames++;
+    if(acc>1.5){
+      const fps = frames/acc;
+      if(fps<24 && scale>.35){ scale*=.85; resize(); }
+      acc=0; frames=0;
+    }
+
+    const z = t*BASE_SPEED + 100;
+    // periodic rise above the trench
+    const ph = t % 46;
+    const s = smooth(30,35,ph) - smooth(39,44,ph);
+
+    const sway = 3.5*Math.sin(t*.7) + 1.5*Math.sin(t*1.9);
+    const xc = cx(z);
+    const yIn = -D + 10 + 2.2*Math.sin(t*.9);
+    const y = mix(yIn, 30, s);
+    const ro = [xc + sway*(1-.4*s), y, z];
+
+    const zl = z + 70;
+    const ta = [
+      cx(zl) + sway*.5 + mx*18,
+      mix(yIn-2, y-22, s) - my*10,
+      zl
+    ];
+    const roll = .08*Math.sin(t*.5) + (cx(z+40)-cx(z))*.012 + (-mx*.12);
+
+    gl.uniform2f(uR,canvas.width,canvas.height);
+    gl.uniform1f(uT,t);
+    gl.uniform3f(uRo,ro[0],ro[1],ro[2]);
+    gl.uniform3f(uTa,ta[0],ta[1],ta[2]);
+    gl.uniform1f(uRoll,roll);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
