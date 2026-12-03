@@ -10,11 +10,14 @@
   #hud{position:fixed;left:14px;bottom:12px;color:#8fd;opacity:.85;font-size:12px;
        text-shadow:0 0 6px #0f8;transition:opacity 2s;pointer-events:none;white-space:pre}
   #err{position:fixed;inset:0;color:#f88;padding:20px;display:none;background:#000}
+  #fps{position:fixed;right:14px;top:12px;color:#8fd;opacity:.85;font-size:12px;
+       text-shadow:0 0 6px #0f8;pointer-events:none}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="hud"></div>
+<div id="fps">FPS: --</div>
 <div id="err"></div>
 
 <script id="fs" type="x-shader/x-fragment">
@@ -245,6 +248,7 @@ void main(){
   const canvas = document.getElementById('c');
   const hud = document.getElementById('hud');
   const err = document.getElementById('err');
+  const fpsEl = document.getElementById('fps');
   const gl = canvas.getContext('webgl',{antialias:false,alpha:false,powerPreference:'high-performance'});
   function fail(m){ err.style.display='block'; err.textContent=m; }
   if(!gl){ fail('WebGL is not available in this browser.'); return; }
@@ -304,10 +308,18 @@ void main(){
 
   const BASE_SPEED = 75;
   let t = 0, last = performance.now(), acc = 0, frames = 0;
+  let fpsFrames = 0, fpsStart = performance.now();
 
   function frame(now){
     const dt = Math.min(.05,(now-last)/1000); last = now;
     if(!paused) t += dt*speed;
+
+    // FPS counter: average over the last 3 seconds, refreshed every 3 seconds
+    fpsFrames++;
+    if(now-fpsStart>=3000){
+      fpsEl.textContent = 'FPS: ' + (fpsFrames*1000/(now-fpsStart)).toFixed(1);
+      fpsFrames = 0; fpsStart = now;
+    }
 
     // adaptive resolution
     acc += dt; frames++;
