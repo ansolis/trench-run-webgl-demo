@@ -1,6 +1,10 @@
 # trench-run-webgl-demo
 Star Wars style trench run using WebGL
 
+# View the published version
+
+https://ansolis.github.io/trench-run-webgl-demo/trench_run.html
+
 # Claude prompt and response (web)
 
 > Could you create an .html file with embedded JavaScript code that would render full-screen simulator a flying through the Death Star trench, like in Star Wars, with all textures and geometry generated procedurally on the fly, where the point of view mostly flies inside the trench, but sometimes briefly rises above the trench to show the surface of the Death Star? You can drop some of these requirements if you think they add too much complexity for a job for the Free Claude plan.
